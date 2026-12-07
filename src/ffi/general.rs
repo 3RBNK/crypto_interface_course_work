@@ -54,3 +54,43 @@ pub extern "C" fn C_Finalize(p_reserved: CK_VOID_PTR) -> CK_RV {
         Err(_) => CKR_CRYPTOKI_NOT_INITIALIZED,
     }
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn C_GetInfo(p_info: CK_INFO_PTR) -> CK_RV {
+    if !INITIALIZED.load(Ordering::SeqCst) {
+        return CKR_CRYPTOKI_NOT_INITIALIZED;
+    }
+
+    if p_info.is_null() {
+        return CKR_ARGUMENTS_BAD;
+    }
+
+    let info = CK_INFO {
+        cryptokiVersion: CK_VERSION {
+            major: 2,
+            minor: 40,
+        },
+        manufacturerID: padded_string::<32>("Kirill Davydenko"),
+        flags: 0,
+        libraryDescription: padded_string::<32>("Hybrid GOST-PQC Module"),
+        libraryVersion: CK_VERSION { major: 0, minor: 1 },
+    };
+
+    unsafe {
+        p_info.write(info);
+    }
+
+    CKR_OK
+}
+
+
+fn padded_string<const N: usize>(value: &str) -> [CK_UTF8CHAR; N] {
+    let mut result = [b' '; N];
+
+    let bytes = value.as_bytes();
+    let len = bytes.len().min(N);
+
+    result[..len].copy_from_slice(&bytes[..len]);
+
+    result
+}
