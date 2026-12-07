@@ -1,7 +1,7 @@
 use cryptoki_sys::*;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-static INITIALIZED: AtomicBool = AtomicBool::new(false);
+use std::sync::atomic::{Ordering};
+use crate::core::module::INITIALIZED;
+use crate::ffi::utils::padded_string;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn C_Initialize(p_init_args: CK_VOID_PTR) -> CK_RV {
@@ -84,13 +84,4 @@ pub extern "C" fn C_GetInfo(p_info: CK_INFO_PTR) -> CK_RV {
 }
 
 
-fn padded_string<const N: usize>(value: &str) -> [CK_UTF8CHAR; N] {
-    let mut result = [b' '; N];
 
-    let bytes = value.as_bytes();
-    let len = bytes.len().min(N);
-
-    result[..len].copy_from_slice(&bytes[..len]);
-
-    result
-}
