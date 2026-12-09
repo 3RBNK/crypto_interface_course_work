@@ -1,11 +1,15 @@
 use cryptoki_sys::*;
-use std::sync::atomic::{Ordering};
-use crate::core::module::INITIALIZED;
-use crate::ffi::utils::padded_string;
+use crate::core::module::{MODULE, ModuleState};
+use crate::ffi::utils::{padded_string, with_module};
 
 #[unsafe(no_mangle)]
-pub extern "C" fn C_Initialize(p_init_args: CK_VOID_PTR) -> CK_RV {
-    if INITIALIZED.load(Ordering::SeqCst) {
+pub unsafe extern "C" fn C_Initialize(p_init_args: CK_VOID_PTR) -> CK_RV {
+    let mut module = match MODULE.lock() {
+        Ok(guard) => guard,
+        Err(_) => return CKR_GENERAL_ERROR,
+    };
+
+    if module.is_some() {
         return CKR_CRYPTOKI_ALREADY_INITIALIZED;
     }
 
@@ -37,10 +41,9 @@ pub extern "C" fn C_Initialize(p_init_args: CK_VOID_PTR) -> CK_RV {
         }
     }
 
-    match INITIALIZED.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst) {
-        Ok(_) => CKR_OK,
-        Err(_) => CKR_CRYPTOKI_ALREADY_INITIALIZED,
-    }
+    *module = Some(ModuleState::new());
+
+    CKR_OK
 }
 
 #[unsafe(no_mangle)]
@@ -49,38 +52,44 @@ pub extern "C" fn C_Finalize(p_reserved: CK_VOID_PTR) -> CK_RV {
         return CKR_ARGUMENTS_BAD;
     }
 
-    match INITIALIZED.compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst) {
-        Ok(_) => CKR_OK,
-        Err(_) => CKR_CRYPTOKI_NOT_INITIALIZED,
+    let mut module = match MODULE.lock() {
+        Ok(guard) => guard,
+        Err(_) => return CKR_GENERAL_ERROR,
+    };
+
+    if module.is_none() {
+        return CKR_CRYPTOKI_NOT_INITIALIZED;
     }
+
+    *module = None;
+
+    CKR_OK
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn C_GetInfo(p_info: CK_INFO_PTR) -> CK_RV {
-    if !INITIALIZED.load(Ordering::SeqCst) {
-        return CKR_CRYPTOKI_NOT_INITIALIZED;
-    }
+    with_module(|_| {
+        if p_info.is_null() {
+            return CKR_ARGUMENTS_BAD;
+        }
 
-    if p_info.is_null() {
-        return CKR_ARGUMENTS_BAD;
-    }
+        let info = CK_INFO {
+            cryptokiVersion: CK_VERSION {
+                major: 2,
+                minor: 40,
+            },
+            manufacturerID: padded_string::<32>("Kirill Davydenko"),
+            flags: 0,
+            libraryDescription: padded_string::<32>("Hybrid GOST-PQC Module"),
+            libraryVersion: CK_VERSION { major: 0, minor: 1 },
+        };
 
-    let info = CK_INFO {
-        cryptokiVersion: CK_VERSION {
-            major: 2,
-            minor: 40,
-        },
-        manufacturerID: padded_string::<32>("Kirill Davydenko"),
-        flags: 0,
-        libraryDescription: padded_string::<32>("Hybrid GOST-PQC Module"),
-        libraryVersion: CK_VERSION { major: 0, minor: 1 },
-    };
+        unsafe {
+            p_info.write(info);
+        }
 
-    unsafe {
-        p_info.write(info);
-    }
-
-    CKR_OK
+        CKR_OK
+    })
 }
 
 

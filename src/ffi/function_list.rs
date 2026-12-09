@@ -1,7 +1,7 @@
 use super::general::{C_Finalize, C_GetInfo, C_Initialize};
 use cryptoki_sys::*;
 use std::sync::LazyLock;
-use crate::ffi::slots::{C_GetMechanismInfo, C_GetMechanismList, C_GetSlotInfo, C_GetSlotsList, C_GetTokenInfo};
+use crate::ffi::slots::{C_GetMechanismInfo, C_GetMechanismList, C_GetSlotInfo, C_GetSlotList, C_GetTokenInfo};
 
 static FUNCTION_LIST: LazyLock<CK_FUNCTION_LIST> = LazyLock::new(|| CK_FUNCTION_LIST {
     version: CK_VERSION {
@@ -12,7 +12,7 @@ static FUNCTION_LIST: LazyLock<CK_FUNCTION_LIST> = LazyLock::new(|| CK_FUNCTION_
     C_Finalize: Some(C_Finalize),
     C_GetInfo: Some(C_GetInfo),
     C_GetFunctionList: Some(C_GetFunctionList),
-    C_GetSlotList: Some(C_GetSlotsList),
+    C_GetSlotList: Some(C_GetSlotList),
     C_GetSlotInfo: Some(C_GetSlotInfo),
     C_GetTokenInfo: Some(C_GetTokenInfo),
     C_GetMechanismList: Some(C_GetMechanismList),
