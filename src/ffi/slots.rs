@@ -1,7 +1,6 @@
 use crate::ffi::utils::{padded_string, with_module};
 use cryptoki_sys::*;
 
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn C_GetSlotList(
     token_present: CK_BBOOL,
@@ -64,7 +63,11 @@ pub unsafe extern "C" fn C_GetSlotInfo(
         let slot_info = CK_SLOT_INFO {
             slotDescription: padded_string::<64>(slot.description),
             manufacturerID: padded_string::<32>(slot.manufacturer),
-            flags: if slot.token.is_some() { CKF_TOKEN_PRESENT } else { 0 },
+            flags: if slot.token.is_some() {
+                CKF_TOKEN_PRESENT
+            } else {
+                0
+            },
             hardwareVersion: CK_VERSION { major: 0, minor: 0 },
             firmwareVersion: CK_VERSION { major: 0, minor: 0 },
         };
@@ -105,6 +108,10 @@ pub unsafe extern "C" fn C_GetTokenInfo(
 
             ulMaxSessionCount: CK_UNAVAILABLE_INFORMATION,
             ulMaxRwSessionCount: CK_UNAVAILABLE_INFORMATION,
+
+            ulSessionCount: state.sessions().count(slot_id as u64) as CK_ULONG,
+
+            ulRwSessionCount: state.sessions().count_rw(slot_id as u64) as CK_ULONG,
 
             ulTotalPublicMemory: CK_UNAVAILABLE_INFORMATION,
             ulFreePublicMemory: CK_UNAVAILABLE_INFORMATION,

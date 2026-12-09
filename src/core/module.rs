@@ -3,10 +3,11 @@ use crate::core::slot::Slot;
 use crate::core::token::Token;
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
-use cryptoki_sys::CK_SLOT_ID;
+use crate::core::session::SessionManager;
 
 pub(crate) struct ModuleState {
     pub slots: Vec<Slot>,
+    sessions: SessionManager
 }
 
 pub(crate) static MODULE: Mutex<Option<ModuleState>> = Mutex::new(None);
@@ -30,11 +31,20 @@ impl ModuleState {
                     }),
                 },
             ],
+            sessions: SessionManager::new(),
         }
     }
 
     pub(crate) fn find_slot(&self, id: u64) -> Option<&Slot> {
         self.slots.iter().find(|slot| slot.id == id)
+    }
+
+    pub(crate) fn sessions(&self) -> &SessionManager {
+        &self.sessions
+    }
+
+    pub(crate) fn sessions_mut(&mut self) -> &mut SessionManager {
+        &mut self.sessions
     }
 }
 
