@@ -1,5 +1,7 @@
-use cryptoki_sys::{CKR_CRYPTOKI_NOT_INITIALIZED, CKR_GENERAL_ERROR, CKR_SESSION_COUNT, CKR_SESSION_HANDLE_INVALID, CK_RV, CK_UTF8CHAR};
+use cryptoki_sys::*;
+use crate::core::object::*;
 use crate::core::module::{MODULE, ModuleState};
+use crate::core::object::ObjectError::InvalidHandle;
 use crate::core::session::SessionError;
 
 pub fn padded_string<const N: usize>(value: &str) -> [CK_UTF8CHAR; N] {
@@ -53,5 +55,38 @@ pub(super) fn session_error_to_rv(error: SessionError) -> CK_RV {
     match error {
         SessionError::InvalidHandle => CKR_SESSION_HANDLE_INVALID,
         SessionError::HandleExhausted => CKR_SESSION_COUNT,
+    }
+}
+
+
+
+pub(super) fn object_error_to_rv(error: ObjectError) -> CK_RV {
+    match error {
+        InvalidHandle =>
+            CKR_OBJECT_HANDLE_INVALID,
+
+        ObjectError::HandleExhausted =>
+            CKR_HOST_MEMORY,
+
+        ObjectError::AttributeTypeInvalid =>
+            CKR_ATTRIBUTE_TYPE_INVALID,
+
+        ObjectError::AttributeValueInvalid =>
+            CKR_ATTRIBUTE_VALUE_INVALID,
+
+        ObjectError::AttributeReadOnly =>
+            CKR_ATTRIBUTE_READ_ONLY,
+
+        ObjectError::AttributeSensitive =>
+            CKR_ATTRIBUTE_SENSITIVE,
+
+        ObjectError::TemplateIncomplete =>
+            CKR_TEMPLATE_INCOMPLETE,
+
+        ObjectError::TemplateInconsistent =>
+            CKR_TEMPLATE_INCONSISTENT,
+
+        ObjectError::ActionProhibited =>
+            CKR_ACTION_PROHIBITED,
     }
 }

@@ -53,7 +53,7 @@ pub unsafe extern "C" fn C_CloseSession(
     h_session: CK_SESSION_HANDLE,
 ) -> CK_RV {
     with_module_mut(|state| {
-        match state.sessions_mut().close(h_session) {
+        match state.close_session(h_session as u64) {
             Ok(_) => CKR_OK,
             Err(err) => session_error_to_rv(err),
         }
@@ -74,7 +74,7 @@ pub unsafe extern "C" fn C_CloseAllSessions(
             return CKR_TOKEN_NOT_PRESENT;
         }
 
-        state.sessions_mut().close_all(slot_id as u64);
+        state.close_all_sessions(slot_id as u64);
 
         CKR_OK
     })

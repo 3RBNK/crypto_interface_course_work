@@ -1,13 +1,14 @@
 use crate::core::mechanism::Mechanism;
 use crate::core::slot::Slot;
 use crate::core::token::Token;
-use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
-use crate::core::session::SessionManager;
+use crate::core::session::{SessionError, SessionManager};
+use crate::core::object::ObjectManager;
 
 pub(crate) struct ModuleState {
     pub slots: Vec<Slot>,
-    sessions: SessionManager
+    sessions: SessionManager,
+    objects: ObjectManager,
 }
 
 pub(crate) static MODULE: Mutex<Option<ModuleState>> = Mutex::new(None);
@@ -32,6 +33,7 @@ impl ModuleState {
                 },
             ],
             sessions: SessionManager::new(),
+            objects: ObjectManager::new(),
         }
     }
 
@@ -45,6 +47,28 @@ impl ModuleState {
 
     pub(crate) fn sessions_mut(&mut self) -> &mut SessionManager {
         &mut self.sessions
+    }
+
+    pub(crate) fn objects(&self) -> &ObjectManager {
+        &self.objects
+    }
+
+    pub(crate) fn objects_mut(&mut self) -> &mut ObjectManager {
+        &mut self.objects
+    }
+
+    pub(crate) fn close_session(&mut self, handle: u64) -> Result<(), SessionError> {
+        self.sessions.close(handle)?;
+
+        self.objects.destroy_session_object(handle);
+
+        Ok(())
+    }
+
+    pub(crate) fn close_all_sessions(&mut self, slot_id: u64) {
+        self.sessions.close_all(slot_id);
+
+        self.objects.destroy_all_session_object(slot_id);
     }
 }
 
