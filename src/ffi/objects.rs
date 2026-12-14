@@ -244,7 +244,164 @@ pub unsafe extern "C" fn C_GetAttributeValue(
     })
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn C_SetAttributeValue(
+    h_session: CK_SESSION_HANDLE,
+    h_object: CK_OBJECT_HANDLE,
+    p_template: CK_ATTRIBUTE_PTR,
+    ul_count: CK_ULONG,
+) -> CK_RV {
+    with_module_mut(|state| {
+        let session = match state.sessions().get(h_session as u64) {
+            Ok(session) => session,
+            Err(err) => return session_error_to_rv(err),
+        };
+        
+        let object = match state.objects().get(h_object as u64) {
+            Ok(object) => object,
+            Err(err) => return object_error_to_rv(err),
+        };
+        
+        if session.slot_id() != object.slot_id() {
+            return CKR_OBJECT_HANDLE_INVALID;
+        }
+        
+        if matches!(
+            object.get_attribute(AttributeType::Private),
+            Some(AttributeValue::Bool(true))
+        ) {
+            return CKR_OBJECT_HANDLE_INVALID;
+        }
+        
+        if object.is_token() && !session.is_read_write() {
+            return CKR_SESSION_READ_ONLY;
+        }
+        
+        let attributes = match unsafe {
+            read_template(p_template, ul_count)
+        } {
+            Ok(attributes) => attributes,
+            Err(rv) => return rv,
+        };
+        
+        if matches!(
+            attributes.get(&AttributeType::Private),
+            Some(AttributeValue::Bool(true))
+        ) {
+            return CKR_USER_NOT_LOGGED_IN;
+        }
+        
+        let object = match state.objects_mut().get_mut(h_object as u64) {
+            Ok(object) => object,
+            Err(err) => return object_error_to_rv(err),
+        };
+        
+        match object.set_attributes(attributes) {
+            Ok(()) => CKR_OK,
+            Err(err) => object_error_to_rv(err),
+        }
+    })
+}
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn C_FindObjectsInit(
+    h_session: CK_SESSION_HANDLE,
+    p_template: CK_ATTRIBUTE_PTR,
+    ul_count: CK_ULONG,
+) -> CK_RV {
+    with_module_mut(|state| {
+        let (session, objects) = match state.session_and_objects(h_session as u64) {
+            Ok(result) => result,
+            Err(err) => return session_error_to_rv(err),
+        };
 
+        if session.object_search.is_some() {
+            return CKR_OPERATION_ACTIVE;
+        }
 
+        let handles = match unsafe {
+            read_template(p_template, ul_count)
+        } {
+            Ok(template) => objects.find(session.slot_id(), &template),
+            Err(CKR_TEMPLATE_INCONSISTENT) => return CKR_ATTRIBUTE_VALUE_INVALID,
+            Err(rv) => return rv,
+        };
+
+        session.object_search = Some(handles.into_iter());
+
+        CKR_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn C_FindObjects(
+    h_session: CK_SESSION_HANDLE,
+    ph_object: CK_OBJECT_HANDLE_PTR,
+    ul_max_object_count: CK_ULONG,
+    pul_object_count: CK_ULONG_PTR,
+) -> CK_RV {
+    with_module_mut(|state| {
+        let (session, objects) = match state.session_and_objects(h_session as u64) {
+            Ok(result) => result,
+            Err(err) => return session_error_to_rv(err),
+        };
+
+        let search = match session.object_search.as_mut() {
+            Some(search) => search,
+            None => return CKR_OPERATION_NOT_INITIALIZED,
+        };
+
+        let max_count = match usize::try_from(ul_max_object_count) {
+            Ok(count) => count,
+            Err(_) => return CKR_ARGUMENTS_BAD,
+        };
+
+        if ph_object.is_null()
+            || !ph_object.is_aligned()
+            || pul_object_count.is_null()
+            || !pul_object_count.is_aligned()
+            || max_count > isize::MAX as usize / size_of::<CK_OBJECT_HANDLE>()
+        {
+            return CKR_ARGUMENTS_BAD;
+        }
+
+        let handles = search
+            .filter(|handle| matches!(objects.get(*handle), Ok(object) if !object.is_private()))
+            .filter_map(|handle| CK_OBJECT_HANDLE::try_from(handle).ok())
+            .take(max_count);
+
+        let mut count = 0;
+
+        for handle in handles {
+            unsafe {
+                ph_object.add(count).write(handle);
+            }
+
+            count += 1;
+        }
+
+        unsafe {
+            pul_object_count.write(count as CK_ULONG);
+        }
+
+        CKR_OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn C_FindObjectsFinal(
+    h_session: CK_SESSION_HANDLE,
+) -> CK_RV {
+    with_module_mut(|state| {
+        let session = match state.sessions_mut().get_mut(h_session as u64) {
+            Ok(session) => session,
+            Err(err) => return session_error_to_rv(err),
+        };
+
+        match session.object_search.take() {
+            Some(_) => CKR_OK,
+            None => CKR_OPERATION_NOT_INITIALIZED,
+        }
+    })
+}
 

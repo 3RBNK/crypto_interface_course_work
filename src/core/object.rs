@@ -50,6 +50,7 @@ impl ObjectManager {
         self.objects
             .iter()
             .filter(|(_, object)| slot_id == object.slot_id)
+            .filter(|(_, object)| !object.is_private())
             .filter(|(_, object)| object.matches(template))
             .map(|(handle, _)| *handle)
             .collect()
@@ -117,6 +118,13 @@ impl Object {
         matches!(self.storage, ObjectStorage::Token)
     }
 
+    pub(crate) fn is_private(&self) -> bool {
+        matches!(
+            self.attributes.get(&AttributeType::Private),
+            Some(AttributeValue::Bool(true))
+        )
+    }
+
     pub(crate) fn owner_handle(&self) -> Option<u64> {
         match self.storage {
             ObjectStorage::Session { owner_handle } => Some(owner_handle),
@@ -144,22 +152,25 @@ impl Object {
         attribute_type: AttributeType,
         value: AttributeValue,
     ) -> Result<(), ObjectError> {
-        if !matches!(
-            self.get_attribute(AttributeType::Modifiable),
-            Some(AttributeValue::Bool(true))
-        ) {
-            return Err(ObjectError::AttributeReadOnly);
-        }
-
-        attribute_type.validate_class(self.class)?;
-
-        let old_value = self
-            .get_attribute(attribute_type)
-            .ok_or(ObjectError::AttributeTypeInvalid)?;
-
-        attribute_type.validate_modification(&old_value, &value)?;
+        self.validate_attribute_change(attribute_type, &value)?;
 
         self.attributes.insert(attribute_type, value);
+
+        Ok(())
+    }
+
+    pub(crate) fn set_attributes(
+        &mut self,
+        attributes: HashMap<AttributeType, AttributeValue>,
+    ) -> Result<(), ObjectError> {
+        for (attribute_type, value) in &attributes {
+            self.validate_attribute_change(
+                *attribute_type,
+                value,
+            )?;
+        }
+
+        self.attributes.extend(attributes);
 
         Ok(())
     }
@@ -185,6 +196,33 @@ impl Object {
         {
             return Err(ObjectError::TemplateInconsistent);
         }
+
+        Ok(())
+    }
+
+    fn validate_attribute_change(
+        &self,
+        attribute_type: AttributeType,
+        value: &AttributeValue,
+    ) -> Result<(), ObjectError> {
+        if !matches!(
+        self.get_attribute(AttributeType::Modifiable),
+        Some(AttributeValue::Bool(true))
+    ) {
+            return Err(ObjectError::AttributeReadOnly);
+        }
+
+        attribute_type.validate_class(self.class)?;
+        attribute_type.validate_value(value)?;
+
+        let old_value = self
+            .get_attribute(attribute_type)
+            .ok_or(ObjectError::AttributeTypeInvalid)?;
+
+        attribute_type.validate_modification(
+            &old_value,
+            value,
+        )?;
 
         Ok(())
     }

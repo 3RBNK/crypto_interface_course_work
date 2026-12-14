@@ -69,11 +69,16 @@ impl SessionManager {
 pub(crate) struct Session {
     slot_id: u64,
     mode: SessionMode,
+    pub(crate) object_search: Option<std::vec::IntoIter<u64>>,
 }
 
 impl Session {
     pub(crate) fn new(slot_id: u64, mode: SessionMode) -> Self {
-        Self { slot_id, mode }
+        Self {
+            slot_id,
+            mode,
+            object_search: None,
+        }
     }
 
     pub(crate) fn slot_id(&self) -> u64 {
