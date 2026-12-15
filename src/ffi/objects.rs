@@ -1,407 +1,169 @@
-use std::slice;
 use cryptoki_sys::*;
+use std::collections::HashMap;
 
-use crate::core::attribute::{
-    AttributeType,
-    AttributeValue,
-};
+use super::attributes::AttributeTemplate;
+use super::utils::{Abi, CkError, CkResult, ModuleAccess};
+use crate::core::attribute::{AttributeType, AttributeValue};
+use crate::core::module::ModuleState;
+use crate::core::object::{Object, ObjectClass, ObjectManager, ObjectStorage};
+use crate::core::session::Session;
 
-use crate::core::object::{
-    Object,
-    ObjectClass,
-    ObjectStorage,
-};
+pub(super) struct ObjectApi;
 
-use super::attributes::{attribute_type_from_ck, read_template, write_attribute_value};
+impl ObjectApi {
+    #[unsafe(no_mangle)]
+    pub(super) unsafe extern "C" fn C_CreateObject(
+        h_session: CK_SESSION_HANDLE,
+        p_template: CK_ATTRIBUTE_PTR,
+        ul_count: CK_ULONG,
+        ph_object: CK_OBJECT_HANDLE_PTR,
+    ) -> CK_RV {
+        let result = ModuleAccess::update(|state| {
+            Abi::require(!ph_object.is_null(), CKR_ARGUMENTS_BAD)?;
+            let session = state.sessions.get(h_session as u64).map_err(CkError::rv)?;
+            let access = ObjectAccess::new(state, session);
 
-use super::utils::{with_module_mut, session_error_to_rv, object_error_to_rv, with_module};
+            let attributes = unsafe { AttributeTemplate::read(p_template, ul_count)? };
+            let object = access.create_object(h_session as u64, attributes)?;
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_CreateObject(
-    h_session: CK_SESSION_HANDLE,
-    p_template: CK_ATTRIBUTE_PTR,
-    ul_count: CK_ULONG,
-    ph_object: CK_OBJECT_HANDLE_PTR,
-) -> CK_RV {
-    with_module_mut(|state| {
-        if ph_object.is_null() {
-            return CKR_ARGUMENTS_BAD;
+            Self::insert(&mut state.objects, object)
+        });
+
+        Abi::status(result.map(|handle| unsafe { ph_object.write(handle) }))
+    }
+
+    #[unsafe(no_mangle)]
+    pub(super) unsafe extern "C" fn C_DestroyObject(
+        h_session: CK_SESSION_HANDLE,
+        h_object: CK_OBJECT_HANDLE,
+    ) -> CK_RV {
+        Abi::status(ModuleAccess::update(|state| {
+            let object =
+                ObjectAccess::from_handle(state, h_session)?.writable(&state.objects, h_object)?;
+            let destroyable = object.get_attribute(AttributeType::Destroyable)
+                == Some(AttributeValue::Bool(true));
+            Abi::require(destroyable, CKR_ACTION_PROHIBITED)?;
+            state.objects.destroy(h_object as u64).map_err(CkError::rv)
+        }))
+    }
+
+    #[unsafe(no_mangle)]
+    pub(super) unsafe extern "C" fn C_GetAttributeValue(
+        h_session: CK_SESSION_HANDLE,
+        h_object: CK_OBJECT_HANDLE,
+        p_template: CK_ATTRIBUTE_PTR,
+        ul_count: CK_ULONG,
+    ) -> CK_RV {
+        Abi::status(ModuleAccess::read(|state| {
+            let object =
+                ObjectAccess::from_handle(state, h_session)?.visible(&state.objects, h_object)?;
+            unsafe { AttributeTemplate::write(object, p_template, ul_count) }
+        }))
+    }
+
+    #[unsafe(no_mangle)]
+    pub(super) unsafe extern "C" fn C_SetAttributeValue(
+        h_session: CK_SESSION_HANDLE,
+        h_object: CK_OBJECT_HANDLE,
+        p_template: CK_ATTRIBUTE_PTR,
+        ul_count: CK_ULONG,
+    ) -> CK_RV {
+        Abi::status(ModuleAccess::update(|state| {
+            let access = ObjectAccess::from_handle(state, h_session)?;
+            access.writable(&state.objects, h_object)?;
+
+            let attributes = unsafe { AttributeTemplate::read(p_template, ul_count)? };
+            access.check_privacy(&attributes)?;
+
+            state
+                .objects
+                .get_mut(h_object as u64)
+                .map_err(CkError::rv)?
+                .set_attributes(attributes)
+                .map_err(CkError::rv)
+        }))
+    }
+
+    fn insert(objects: &mut ObjectManager, object: Object) -> CkResult<CK_OBJECT_HANDLE> {
+        let handle = objects.create(object).map_err(CkError::rv)?;
+        CK_OBJECT_HANDLE::try_from(handle).map_err(|_| {
+            let _ = objects.destroy(handle);
+            CKR_HOST_MEMORY
+        })
+    }
+}
+
+struct ObjectAccess {
+    slot_id: u64,
+    can_access_private: bool,
+    read_write: bool,
+}
+
+impl ObjectAccess {
+    fn new(state: &ModuleState, session: &Session) -> Self {
+        Self {
+            slot_id: session.slot_id(),
+            can_access_private: state.can_access_private(session.slot_id()),
+            read_write: session.is_read_write(),
         }
+    }
 
-        let session = match state.sessions().get(h_session as u64) {
-            Ok(session) => session,
-            Err(err) => return session_error_to_rv(err),
-        };
+    fn from_handle(state: &ModuleState, handle: CK_SESSION_HANDLE) -> CkResult<Self> {
+        let session = state.sessions.get(handle as u64).map_err(CkError::rv)?;
+        Ok(Self::new(state, session))
+    }
 
-        let slot_id = session.slot_id();
-        let is_read_write = session.is_read_write();
+    fn visible<'a>(
+        &self,
+        objects: &'a ObjectManager,
+        handle: CK_OBJECT_HANDLE,
+    ) -> CkResult<&'a Object> {
+        let object = objects.get(handle as u64).map_err(CkError::rv)?;
+        Abi::require(
+            object.is_visible(self.slot_id, self.can_access_private),
+            CKR_OBJECT_HANDLE_INVALID,
+        )?;
+        Ok(object)
+    }
 
-        let mut attributes = match unsafe {
-            read_template(p_template, ul_count)
-        } {
-            Ok(attributes) => attributes,
-            Err(rv) => return rv,
-        };
+    fn writable<'a>(
+        &self,
+        objects: &'a ObjectManager,
+        handle: CK_OBJECT_HANDLE,
+    ) -> CkResult<&'a Object> {
+        let object = self.visible(objects, handle)?;
+        Abi::require(!object.is_token() || self.read_write, CKR_SESSION_READ_ONLY)?;
+        Ok(object)
+    }
 
+    fn create_object(
+        &self,
+        owner_handle: u64,
+        mut attributes: HashMap<AttributeType, AttributeValue>,
+    ) -> CkResult<Object> {
         let class = match attributes.remove(&AttributeType::Class) {
             Some(AttributeValue::Class(class)) => class,
-            Some(_) => return CKR_ATTRIBUTE_VALUE_INVALID,
-            None => return CKR_TEMPLATE_INCOMPLETE,
+            Some(_) => return Err(CKR_ATTRIBUTE_VALUE_INVALID),
+            None => return Err(CKR_TEMPLATE_INCOMPLETE),
         };
-
-        if class != ObjectClass::Data {
-            return CKR_TEMPLATE_INCONSISTENT;
-        }
+        Abi::require(class == ObjectClass::Data, CKR_TEMPLATE_INCONSISTENT)?;
 
         let storage = match attributes.remove(&AttributeType::Token) {
-            Some(AttributeValue::Bool(true)) => {
-                ObjectStorage::Token
-            }
-
-            Some(AttributeValue::Bool(false)) | None => {
-                ObjectStorage::Session {
-                    owner_handle: h_session as u64,
-                }
-            }
-
-            _ => return CKR_ATTRIBUTE_VALUE_INVALID,
+            Some(AttributeValue::Bool(true)) => ObjectStorage::Token,
+            Some(AttributeValue::Bool(false)) | None => ObjectStorage::Session { owner_handle },
+            _ => return Err(CKR_ATTRIBUTE_VALUE_INVALID),
         };
+        Abi::require(
+            storage != ObjectStorage::Token || self.read_write,
+            CKR_SESSION_READ_ONLY,
+        )?;
+        self.check_privacy(&attributes)?;
 
-        if storage == ObjectStorage::Token && !is_read_write {
-            return CKR_SESSION_READ_ONLY;
-        }
+        Object::new(self.slot_id, class, storage, attributes).map_err(CkError::rv)
+    }
 
-        if matches!(
-            attributes.get(&AttributeType::Private),
-            Some(AttributeValue::Bool(true))
-        ) {
-            return CKR_USER_NOT_LOGGED_IN;
-        }
-
-        let object = match Object::new(
-            slot_id,
-            class,
-            storage,
-            attributes,
-        ) {
-            Ok(object) => object,
-            Err(err) => return object_error_to_rv(err),
-        };
-
-        let handle = match state.objects_mut().create(object) {
-            Ok(handle) => handle,
-            Err(err) => return object_error_to_rv(err),
-        };
-
-        let ffi_handle = match CK_OBJECT_HANDLE::try_from(handle) {
-            Ok(value) => value,
-            Err(_) => {
-                let _ = state.objects_mut().destroy(handle);
-                return CKR_HOST_MEMORY;
-            }
-        };
-
-        unsafe {
-            ph_object.write(ffi_handle);
-        }
-
-        CKR_OK
-    })
+    fn check_privacy(&self, attributes: &HashMap<AttributeType, AttributeValue>) -> CkResult {
+        let private = attributes.get(&AttributeType::Private) == Some(&AttributeValue::Bool(true));
+        Abi::require(!private || self.can_access_private, CKR_USER_NOT_LOGGED_IN)
+    }
 }
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_DestroyObject(
-    h_session: CK_SESSION_HANDLE,
-    h_object: CK_OBJECT_HANDLE,
-) -> CK_RV {
-    with_module_mut(|state| {
-        let session = match state.sessions().get(h_session as u64) {
-            Ok(session) => session,
-            Err(err) => return session_error_to_rv(err)
-        };
-
-        let object = match state.objects().get(h_object as u64) {
-            Ok(object) => object,
-            Err(err) => return object_error_to_rv(err)
-        };
-
-        if session.slot_id() != object.slot_id() {
-            return CKR_OBJECT_HANDLE_INVALID;
-        }
-
-        if matches!(
-            object.get_attribute(AttributeType::Private),
-            Some(AttributeValue::Bool(true))
-        ) {
-            return CKR_OBJECT_HANDLE_INVALID;
-        }
-
-        if object.is_token() && !session.is_read_write() {
-            return CKR_SESSION_READ_ONLY;
-        }
-
-        if !matches!(
-            object.get_attribute(AttributeType::Destroyable),
-            Some(AttributeValue::Bool(true))
-        ) {
-            return CKR_ACTION_PROHIBITED;
-        }
-
-        match state.objects_mut().destroy(h_object as u64) {
-            Ok(()) => CKR_OK,
-            Err(err) => object_error_to_rv(err),
-        }
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_GetAttributeValue(
-    h_session: CK_SESSION_HANDLE,
-    h_object: CK_OBJECT_HANDLE,
-    p_template: CK_ATTRIBUTE_PTR,
-    ul_count: CK_ULONG,
-) -> CK_RV {
-    with_module(|state| {
-        let session = match state.sessions().get(h_session as u64) {
-            Ok(session) => session,
-            Err(err) => return session_error_to_rv(err),
-        };
-
-        let object = match state.objects().get(h_object as u64) {
-            Ok(object) => object,
-            Err(err) => return object_error_to_rv(err),
-        };
-
-        if session.slot_id() != object.slot_id() {
-            return CKR_OBJECT_HANDLE_INVALID;
-        }
-
-        if matches!(
-            object.get_attribute(AttributeType::Private),
-            Some(AttributeValue::Bool(true))
-        ) {
-            return CKR_OBJECT_HANDLE_INVALID;
-        }
-
-        let count = match usize::try_from(ul_count) {
-            Ok(count) => count,
-            Err(_) => return CKR_ARGUMENTS_BAD,
-        };
-
-        if count == 0 {
-            return CKR_OK;
-        }
-
-        if p_template.is_null()
-            || !p_template.is_aligned()
-            || count > isize::MAX as usize / size_of::<CK_ATTRIBUTE>()
-        {
-            return CKR_ARGUMENTS_BAD;
-        }
-
-        let template = unsafe {
-            slice::from_raw_parts_mut(p_template, count)
-        };
-
-        let mut result = CKR_OK;
-
-        for attribute in template {
-            let attribute_type =
-                match attribute_type_from_ck(attribute.type_) {
-                    Ok(attribute_type) => attribute_type,
-                    Err(err) => {
-                        attribute.ulValueLen =
-                            CK_UNAVAILABLE_INFORMATION;
-
-                        result = object_error_to_rv(err);
-
-                        continue;
-                    }
-                };
-
-            let value = match object.get_attribute(attribute_type) {
-                Some(value) => value,
-                None => {
-                    attribute.ulValueLen =
-                        CK_UNAVAILABLE_INFORMATION;
-
-                    result = CKR_ATTRIBUTE_TYPE_INVALID;
-
-                    continue;
-                }
-            };
-
-            let rv = unsafe {
-                write_attribute_value(attribute, &value)
-            };
-
-            if rv != CKR_OK {
-                result = rv;
-            }
-        }
-
-        result
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_SetAttributeValue(
-    h_session: CK_SESSION_HANDLE,
-    h_object: CK_OBJECT_HANDLE,
-    p_template: CK_ATTRIBUTE_PTR,
-    ul_count: CK_ULONG,
-) -> CK_RV {
-    with_module_mut(|state| {
-        let session = match state.sessions().get(h_session as u64) {
-            Ok(session) => session,
-            Err(err) => return session_error_to_rv(err),
-        };
-        
-        let object = match state.objects().get(h_object as u64) {
-            Ok(object) => object,
-            Err(err) => return object_error_to_rv(err),
-        };
-        
-        if session.slot_id() != object.slot_id() {
-            return CKR_OBJECT_HANDLE_INVALID;
-        }
-        
-        if matches!(
-            object.get_attribute(AttributeType::Private),
-            Some(AttributeValue::Bool(true))
-        ) {
-            return CKR_OBJECT_HANDLE_INVALID;
-        }
-        
-        if object.is_token() && !session.is_read_write() {
-            return CKR_SESSION_READ_ONLY;
-        }
-        
-        let attributes = match unsafe {
-            read_template(p_template, ul_count)
-        } {
-            Ok(attributes) => attributes,
-            Err(rv) => return rv,
-        };
-        
-        if matches!(
-            attributes.get(&AttributeType::Private),
-            Some(AttributeValue::Bool(true))
-        ) {
-            return CKR_USER_NOT_LOGGED_IN;
-        }
-        
-        let object = match state.objects_mut().get_mut(h_object as u64) {
-            Ok(object) => object,
-            Err(err) => return object_error_to_rv(err),
-        };
-        
-        match object.set_attributes(attributes) {
-            Ok(()) => CKR_OK,
-            Err(err) => object_error_to_rv(err),
-        }
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_FindObjectsInit(
-    h_session: CK_SESSION_HANDLE,
-    p_template: CK_ATTRIBUTE_PTR,
-    ul_count: CK_ULONG,
-) -> CK_RV {
-    with_module_mut(|state| {
-        let (session, objects) = match state.session_and_objects(h_session as u64) {
-            Ok(result) => result,
-            Err(err) => return session_error_to_rv(err),
-        };
-
-        if session.object_search.is_some() {
-            return CKR_OPERATION_ACTIVE;
-        }
-
-        let handles = match unsafe {
-            read_template(p_template, ul_count)
-        } {
-            Ok(template) => objects.find(session.slot_id(), &template),
-            Err(CKR_TEMPLATE_INCONSISTENT) => return CKR_ATTRIBUTE_VALUE_INVALID,
-            Err(rv) => return rv,
-        };
-
-        session.object_search = Some(handles.into_iter());
-
-        CKR_OK
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_FindObjects(
-    h_session: CK_SESSION_HANDLE,
-    ph_object: CK_OBJECT_HANDLE_PTR,
-    ul_max_object_count: CK_ULONG,
-    pul_object_count: CK_ULONG_PTR,
-) -> CK_RV {
-    with_module_mut(|state| {
-        let (session, objects) = match state.session_and_objects(h_session as u64) {
-            Ok(result) => result,
-            Err(err) => return session_error_to_rv(err),
-        };
-
-        let search = match session.object_search.as_mut() {
-            Some(search) => search,
-            None => return CKR_OPERATION_NOT_INITIALIZED,
-        };
-
-        let max_count = match usize::try_from(ul_max_object_count) {
-            Ok(count) => count,
-            Err(_) => return CKR_ARGUMENTS_BAD,
-        };
-
-        if ph_object.is_null()
-            || !ph_object.is_aligned()
-            || pul_object_count.is_null()
-            || !pul_object_count.is_aligned()
-            || max_count > isize::MAX as usize / size_of::<CK_OBJECT_HANDLE>()
-        {
-            return CKR_ARGUMENTS_BAD;
-        }
-
-        let handles = search
-            .filter(|handle| matches!(objects.get(*handle), Ok(object) if !object.is_private()))
-            .filter_map(|handle| CK_OBJECT_HANDLE::try_from(handle).ok())
-            .take(max_count);
-
-        let mut count = 0;
-
-        for handle in handles {
-            unsafe {
-                ph_object.add(count).write(handle);
-            }
-
-            count += 1;
-        }
-
-        unsafe {
-            pul_object_count.write(count as CK_ULONG);
-        }
-
-        CKR_OK
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_FindObjectsFinal(
-    h_session: CK_SESSION_HANDLE,
-) -> CK_RV {
-    with_module_mut(|state| {
-        let session = match state.sessions_mut().get_mut(h_session as u64) {
-            Ok(session) => session,
-            Err(err) => return session_error_to_rv(err),
-        };
-
-        match session.object_search.take() {
-            Some(_) => CKR_OK,
-            None => CKR_OPERATION_NOT_INITIALIZED,
-        }
-    })
-}
-

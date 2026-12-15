@@ -1,4 +1,6 @@
 use crate::core::attribute::{AttributeType, AttributeValue};
+use crate::storage::repository::StoredObject;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub(crate) struct ObjectManager {
@@ -7,13 +9,6 @@ pub(crate) struct ObjectManager {
 }
 
 impl ObjectManager {
-    pub(crate) fn new() -> Self {
-        Self {
-            objects: HashMap::new(),
-            next_handle: 1,
-        }
-    }
-
     pub(crate) fn create(&mut self, object: Object) -> Result<u64, ObjectError> {
         let handle = self.next_handle;
 
@@ -45,32 +40,120 @@ impl ObjectManager {
     pub(crate) fn find(
         &self,
         slot_id: u64,
+        can_access_private: bool,
         template: &HashMap<AttributeType, AttributeValue>,
     ) -> Vec<u64> {
         self.objects
             .iter()
-            .filter(|(_, object)| slot_id == object.slot_id)
-            .filter(|(_, object)| !object.is_private())
+            .filter(|(_, object)| object.is_visible(slot_id, can_access_private))
             .filter(|(_, object)| object.matches(template))
             .map(|(handle, _)| *handle)
             .collect()
     }
+}
 
-    pub(crate) fn destroy_session_object(&mut self, handle: u64) {
-        self.objects
+impl Default for ObjectManager {
+    fn default() -> Self {
+        Self {
+            objects: HashMap::new(),
+            next_handle: 1,
+        }
+    }
+}
+
+pub(super) struct TokenObjects;
+
+impl TokenObjects {
+    pub(super) fn snapshot(manager: &ObjectManager, slot_id: u64) -> Vec<StoredObject> {
+        let mut objects: Vec<_> = manager
+            .objects
+            .iter()
+            .filter(|(_, object)| object.slot_id == slot_id && object.is_token())
+            .collect();
+
+        objects.sort_unstable_by_key(|(handle, _)| *handle);
+
+        objects
+            .into_iter()
+            .map(|(_, object)| StoredObject {
+                class: object.class,
+                attributes: object.attributes.clone(),
+            })
+            .collect()
+    }
+
+    pub(super) fn renew_private(
+        manager: &mut ObjectManager,
+        slot_id: u64,
+    ) -> Result<(), ObjectError> {
+        let is_private_token_object =
+            |object: &Object| object.slot_id == slot_id && object.is_token() && object.is_private();
+        let count = manager
+            .objects
+            .values()
+            .filter(|object| is_private_token_object(object))
+            .count();
+        let next_handle = manager
+            .next_handle
+            .checked_add(count as u64)
+            .ok_or(ObjectError::HandleExhausted)?;
+
+        // Old handles must stay invalid when private token objects become visible again.
+        let objects: Vec<Object> = manager
+            .objects
+            .extract_if(|_, object| is_private_token_object(object))
+            .map(|(_, object)| object)
+            .collect();
+
+        manager
+            .objects
+            .extend((manager.next_handle..next_handle).zip(objects));
+        manager.next_handle = next_handle;
+
+        Ok(())
+    }
+
+    pub(super) fn restore(
+        manager: &mut ObjectManager,
+        slot_id: u64,
+        object: StoredObject,
+    ) -> Result<(), ObjectError> {
+        manager.create(Object::new(
+            slot_id,
+            object.class,
+            ObjectStorage::Token,
+            object.attributes,
+        )?)?;
+
+        Ok(())
+    }
+
+    pub(super) fn clear(manager: &mut ObjectManager, slot_id: u64) {
+        manager
+            .objects
+            .retain(|_, object| object.slot_id != slot_id);
+    }
+}
+
+pub(super) struct SessionObjects;
+
+impl SessionObjects {
+    pub(super) fn close(manager: &mut ObjectManager, handle: u64) {
+        manager
+            .objects
             .retain(|_, object| object.owner_handle() != Some(handle));
     }
 
-    pub(crate) fn destroy_all_session_object(&mut self, slot_id: u64) {
-        self.objects
-            .retain(|_, object| object.slot_id != slot_id || object.is_token())
+    pub(super) fn close_all(manager: &mut ObjectManager, slot_id: u64) {
+        manager
+            .objects
+            .retain(|_, object| object.slot_id != slot_id || object.is_token());
     }
 
-    pub(crate) fn count(&self, slot_id: u64) -> usize {
-        self.objects
-            .values()
-            .filter(|object| object.slot_id == slot_id)
-            .count()
+    pub(super) fn logout(manager: &mut ObjectManager, slot_id: u64) {
+        manager.objects.retain(|_, object| {
+            object.slot_id != slot_id || object.is_token() || !object.is_private()
+        });
     }
 }
 
@@ -92,7 +175,7 @@ impl Object {
             Self::apply_defaults(&mut attributes);
         }
 
-        Self::validate_template(class, storage, &attributes)?;
+        Self::validate_template(class, &attributes)?;
 
         Ok(Self {
             slot_id,
@@ -102,40 +185,25 @@ impl Object {
         })
     }
 
-    pub(crate) fn slot_id(&self) -> u64 {
-        self.slot_id
-    }
-
-    pub(crate) fn class(&self) -> ObjectClass {
-        self.class
-    }
-
-    pub(crate) fn storage(&self) -> ObjectStorage {
-        self.storage
-    }
-
     pub(crate) fn is_token(&self) -> bool {
         matches!(self.storage, ObjectStorage::Token)
     }
 
-    pub(crate) fn is_private(&self) -> bool {
+    fn is_private(&self) -> bool {
         matches!(
             self.attributes.get(&AttributeType::Private),
             Some(AttributeValue::Bool(true))
         )
     }
 
-    pub(crate) fn owner_handle(&self) -> Option<u64> {
+    pub(crate) fn is_visible(&self, slot_id: u64, can_access_private: bool) -> bool {
+        self.slot_id == slot_id && (can_access_private || !self.is_private())
+    }
+
+    fn owner_handle(&self) -> Option<u64> {
         match self.storage {
             ObjectStorage::Session { owner_handle } => Some(owner_handle),
             ObjectStorage::Token => None,
-        }
-    }
-
-    pub(crate) fn has_attribute(&self, attribute_type: AttributeType) -> bool {
-        match attribute_type {
-            AttributeType::Class | AttributeType::Token => true,
-            _ => self.attributes.contains_key(&attribute_type),
         }
     }
 
@@ -147,27 +215,12 @@ impl Object {
         }
     }
 
-    pub(crate) fn set_attribute(
-        &mut self,
-        attribute_type: AttributeType,
-        value: AttributeValue,
-    ) -> Result<(), ObjectError> {
-        self.validate_attribute_change(attribute_type, &value)?;
-
-        self.attributes.insert(attribute_type, value);
-
-        Ok(())
-    }
-
     pub(crate) fn set_attributes(
         &mut self,
         attributes: HashMap<AttributeType, AttributeValue>,
     ) -> Result<(), ObjectError> {
         for (attribute_type, value) in &attributes {
-            self.validate_attribute_change(
-                *attribute_type,
-                value,
-            )?;
+            self.validate_attribute_change(*attribute_type, value)?;
         }
 
         self.attributes.extend(attributes);
@@ -175,7 +228,7 @@ impl Object {
         Ok(())
     }
 
-    pub(crate) fn matches(&self, template: &HashMap<AttributeType, AttributeValue>) -> bool {
+    fn matches(&self, template: &HashMap<AttributeType, AttributeValue>) -> bool {
         template.iter().all(|(attribute_type, value)| {
             Some(value) == self.get_attribute(*attribute_type).as_ref()
         })
@@ -183,7 +236,6 @@ impl Object {
 
     fn validate_template(
         class: ObjectClass,
-        _storage: ObjectStorage,
         attributes: &HashMap<AttributeType, AttributeValue>,
     ) -> Result<(), ObjectError> {
         for (attribute_type, value) in attributes {
@@ -205,10 +257,7 @@ impl Object {
         attribute_type: AttributeType,
         value: &AttributeValue,
     ) -> Result<(), ObjectError> {
-        if !matches!(
-        self.get_attribute(AttributeType::Modifiable),
-        Some(AttributeValue::Bool(true))
-    ) {
+        if self.get_attribute(AttributeType::Modifiable) != Some(AttributeValue::Bool(true)) {
             return Err(ObjectError::AttributeReadOnly);
         }
 
@@ -218,39 +267,25 @@ impl Object {
         let old_value = self
             .get_attribute(attribute_type)
             .ok_or(ObjectError::AttributeTypeInvalid)?;
-
-        attribute_type.validate_modification(
-            &old_value,
-            value,
-        )?;
-
-        Ok(())
+        attribute_type.validate_modification(&old_value, value)
     }
 
     fn apply_defaults(attributes: &mut HashMap<AttributeType, AttributeValue>) {
-        attributes
-            .entry(AttributeType::Private)
-            .or_insert(AttributeValue::Bool(false));
+        let defaults = [
+            (AttributeType::Private, AttributeValue::Bool(false)),
+            (AttributeType::Label, AttributeValue::String(String::new())),
+            (AttributeType::Modifiable, AttributeValue::Bool(true)),
+            (AttributeType::Copyable, AttributeValue::Bool(true)),
+            (AttributeType::Destroyable, AttributeValue::Bool(true)),
+        ];
 
-        attributes
-            .entry(AttributeType::Label)
-            .or_insert(AttributeValue::String(String::new()));
-
-        attributes
-            .entry(AttributeType::Modifiable)
-            .or_insert(AttributeValue::Bool(true));
-
-        attributes
-            .entry(AttributeType::Copyable)
-            .or_insert(AttributeValue::Bool(true));
-
-        attributes
-            .entry(AttributeType::Destroyable)
-            .or_insert(AttributeValue::Bool(true));
+        for (kind, value) in defaults {
+            attributes.entry(kind).or_insert(value);
+        }
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) enum ObjectClass {
     Data,
     Certificate,
@@ -274,10 +309,6 @@ pub(crate) enum ObjectError {
     AttributeTypeInvalid,
     AttributeValueInvalid,
     AttributeReadOnly,
-    AttributeSensitive,
 
-    TemplateIncomplete,
     TemplateInconsistent,
-
-    ActionProhibited,
 }

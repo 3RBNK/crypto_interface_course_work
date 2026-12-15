@@ -6,13 +6,6 @@ pub(crate) struct SessionManager {
 }
 
 impl SessionManager {
-    pub(crate) fn new() -> Self {
-        Self {
-            sessions: HashMap::new(),
-            next_handle: 1,
-        }
-    }
-
     pub(crate) fn open(&mut self, slot_id: u64, mode: SessionMode) -> Result<u64, SessionError> {
         let handle = self.next_handle;
 
@@ -39,7 +32,7 @@ impl SessionManager {
             .ok_or(SessionError::InvalidHandle)
     }
 
-    pub(crate) fn get_mut(&mut self, handle: u64) -> Result<&mut Session, SessionError> {
+    pub(super) fn get_mut(&mut self, handle: u64) -> Result<&mut Session, SessionError> {
         self.sessions
             .get_mut(&handle)
             .ok_or(SessionError::InvalidHandle)
@@ -50,20 +43,35 @@ impl SessionManager {
             .retain(|_, session| session.slot_id != slot_id);
     }
 
-    pub(crate) fn count(&self, slot_id: u64) -> usize {
-        self.sessions
-            .iter()
-            .filter(|(_, session)| session.slot_id == slot_id)
-            .count()
+    pub(crate) fn counts(&self, slot_id: u64) -> SessionCounts {
+        let mut counts = SessionCounts {
+            total: 0,
+            read_write: 0,
+        };
+        for session in self
+            .sessions
+            .values()
+            .filter(|session| session.slot_id == slot_id)
+        {
+            counts.total += 1;
+            counts.read_write += usize::from(session.is_read_write());
+        }
+        counts
     }
+}
 
-    pub(crate) fn count_rw(&self, slot_id: u64) -> usize {
-        self.sessions
-            .iter()
-            .filter(|(_, session)| session.slot_id == slot_id)
-            .filter(|(_, session)| session.is_read_write())
-            .count()
+impl Default for SessionManager {
+    fn default() -> Self {
+        Self {
+            sessions: HashMap::new(),
+            next_handle: 1,
+        }
     }
+}
+
+pub(crate) struct SessionCounts {
+    pub(crate) total: usize,
+    pub(crate) read_write: usize,
 }
 
 pub(crate) struct Session {
@@ -73,7 +81,7 @@ pub(crate) struct Session {
 }
 
 impl Session {
-    pub(crate) fn new(slot_id: u64, mode: SessionMode) -> Self {
+    fn new(slot_id: u64, mode: SessionMode) -> Self {
         Self {
             slot_id,
             mode,

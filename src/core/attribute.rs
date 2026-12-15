@@ -1,6 +1,7 @@
 use crate::core::object::{ObjectClass, ObjectError};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash, Deserialize, Serialize)]
 pub(crate) enum AttributeType {
     Class,
     Token,
@@ -30,162 +31,104 @@ pub(crate) enum AttributeType {
     Unwrap,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AttributeKind {
+    Bool,
+    Ulong,
+    Bytes,
+    String,
+    Class,
+}
+
 impl AttributeType {
-    pub(crate) fn validate_value(&self, value: &AttributeValue) -> Result<(), ObjectError> {
-        match (self, value) {
-            (AttributeType::Class, AttributeValue::Class(_)) => Ok(()),
-
-            (
-                AttributeType::Token
-                | AttributeType::Private
-                | AttributeType::Modifiable
-                | AttributeType::Copyable
-                | AttributeType::Destroyable,
-                AttributeValue::Bool(_),
-            ) => Ok(()),
-
-            (
-                AttributeType::Local
-                | AttributeType::Sensitive
-                | AttributeType::Extractable
-                | AttributeType::AlwaysSensitive
-                | AttributeType::NeverExtractable,
-                AttributeValue::Bool(_),
-            ) => Ok(()),
-
-            (
-                AttributeType::Encrypt
-                | AttributeType::Decrypt
-                | AttributeType::Sign
-                | AttributeType::Verify
-                | AttributeType::Derive
-                | AttributeType::Wrap
-                | AttributeType::Unwrap,
-                AttributeValue::Bool(_),
-            ) => Ok(()),
-
-            (AttributeType::Label, AttributeValue::String(_)) => Ok(()),
-
-            (AttributeType::Id | AttributeType::Value, AttributeValue::Bytes(_)) => Ok(()),
-
-            (AttributeType::KeyType | AttributeType::KeyGenMechanism, AttributeValue::Ulong(_)) => {
-                Ok(())
-            }
-
-            _ => Err(ObjectError::AttributeValueInvalid),
+    pub(crate) fn kind(self) -> AttributeKind {
+        match self {
+            Self::Class => AttributeKind::Class,
+            Self::KeyType | Self::KeyGenMechanism => AttributeKind::Ulong,
+            Self::Id | Self::Value => AttributeKind::Bytes,
+            Self::Label => AttributeKind::String,
+            _ => AttributeKind::Bool,
         }
     }
 
-    pub(crate) fn validate_class(&self, class: ObjectClass) -> Result<(), ObjectError> {
-        let valid = match self {
-            AttributeType::Class
-            | AttributeType::Token
-            | AttributeType::Private
-            | AttributeType::Label
-            | AttributeType::Modifiable
-            | AttributeType::Copyable
-            | AttributeType::Destroyable => true,
+    pub(crate) fn validate_value(self, value: &AttributeValue) -> Result<(), ObjectError> {
+        (self.kind() == value.kind())
+            .then_some(())
+            .ok_or(ObjectError::AttributeValueInvalid)
+    }
 
-            AttributeType::KeyType | AttributeType::Local => matches!(
-                class,
-                ObjectClass::PublicKey
-                    | ObjectClass::PrivateKey
-                    | ObjectClass::SecretKey
-                    | ObjectClass::DomainParameters
-            ),
-
-            AttributeType::Id => matches!(
-                class,
-                ObjectClass::Certificate
-                    | ObjectClass::PublicKey
-                    | ObjectClass::PrivateKey
-                    | ObjectClass::SecretKey
-            ),
-
-            AttributeType::Value => matches!(
-                class,
-                ObjectClass::Data
-                    | ObjectClass::Certificate
-                    | ObjectClass::PublicKey
-                    | ObjectClass::PrivateKey
-                    | ObjectClass::SecretKey
-            ),
-
-            AttributeType::KeyGenMechanism | AttributeType::Derive => matches!(
-                class,
-                ObjectClass::PublicKey | ObjectClass::PrivateKey | ObjectClass::SecretKey
-            ),
-
-            AttributeType::Sensitive
-            | AttributeType::Extractable
-            | AttributeType::AlwaysSensitive
-            | AttributeType::NeverExtractable
-            | AttributeType::Decrypt
-            | AttributeType::Sign
-            | AttributeType::Unwrap => {
-                matches!(class, ObjectClass::PrivateKey | ObjectClass::SecretKey)
-            }
-
-            AttributeType::Encrypt | AttributeType::Verify | AttributeType::Wrap => {
-                matches!(class, ObjectClass::PublicKey | ObjectClass::SecretKey)
-            }
+    pub(crate) fn validate_class(self, class: ObjectClass) -> Result<(), ObjectError> {
+        use ObjectClass::*;
+        let keys = &[PublicKey, PrivateKey, SecretKey];
+        let allowed: &[_] = match self {
+            Self::KeyType | Self::Local => &[PublicKey, PrivateKey, SecretKey, DomainParameters],
+            Self::Id => &[Certificate, PublicKey, PrivateKey, SecretKey],
+            Self::Value => &[Data, Certificate, PublicKey, PrivateKey, SecretKey],
+            Self::KeyGenMechanism | Self::Derive => keys,
+            Self::Sensitive
+            | Self::Extractable
+            | Self::AlwaysSensitive
+            | Self::NeverExtractable
+            | Self::Decrypt
+            | Self::Sign
+            | Self::Unwrap => &[PrivateKey, SecretKey],
+            Self::Encrypt | Self::Verify | Self::Wrap => &[PublicKey, SecretKey],
+            _ => return Ok(()),
         };
 
-        match valid {
-            true => Ok(()),
-            false => Err(ObjectError::AttributeTypeInvalid),
-        }
+        allowed
+            .contains(&class)
+            .then_some(())
+            .ok_or(ObjectError::AttributeTypeInvalid)
     }
 
     pub(crate) fn validate_modification(
-        &self,
+        self,
         old_value: &AttributeValue,
         new_value: &AttributeValue,
     ) -> Result<(), ObjectError> {
         self.validate_value(old_value)?;
         self.validate_value(new_value)?;
 
-        match self {
-            AttributeType::Class
-            | AttributeType::Token
-            | AttributeType::KeyType
-            | AttributeType::Local
-            | AttributeType::KeyGenMechanism
-            | AttributeType::AlwaysSensitive
-            | AttributeType::NeverExtractable => Err(ObjectError::AttributeReadOnly),
-
-            AttributeType::Sensitive => {
-                if matches!(
-                    (old_value, new_value),
-                    (AttributeValue::Bool(true), AttributeValue::Bool(false))
-                ) {
-                    Err(ObjectError::AttributeReadOnly)
-                } else {
-                    Ok(())
-                }
+        use AttributeValue::Bool;
+        let forbidden = match self {
+            Self::Class
+            | Self::Token
+            | Self::KeyType
+            | Self::Local
+            | Self::KeyGenMechanism
+            | Self::AlwaysSensitive
+            | Self::NeverExtractable => true,
+            Self::Sensitive => matches!((old_value, new_value), (Bool(true), Bool(false))),
+            Self::Extractable | Self::Copyable => {
+                matches!((old_value, new_value), (Bool(false), Bool(true)))
             }
+            _ => false,
+        };
 
-            AttributeType::Extractable | AttributeType::Copyable => {
-                if matches!(
-                    (old_value, new_value),
-                    (AttributeValue::Bool(false), AttributeValue::Bool(true))
-                ) {
-                    Err(ObjectError::AttributeReadOnly)
-                } else {
-                    Ok(())
-                }
-            }
-
-            _ => Ok(()),
-        }
+        (!forbidden)
+            .then_some(())
+            .ok_or(ObjectError::AttributeReadOnly)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) enum AttributeValue {
     Bool(bool),
     Ulong(u64),
     Bytes(Vec<u8>),
     String(String),
     Class(ObjectClass),
+}
+
+impl AttributeValue {
+    fn kind(&self) -> AttributeKind {
+        match self {
+            Self::Bool(_) => AttributeKind::Bool,
+            Self::Ulong(_) => AttributeKind::Ulong,
+            Self::Bytes(_) => AttributeKind::Bytes,
+            Self::String(_) => AttributeKind::String,
+            Self::Class(_) => AttributeKind::Class,
+        }
+    }
 }

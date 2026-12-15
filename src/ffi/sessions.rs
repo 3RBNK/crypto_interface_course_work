@@ -1,131 +1,97 @@
-use crate::core::session::SessionMode;
-use crate::ffi::utils::*;
 use cryptoki_sys::*;
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_OpenSession(
-    slot_id: CK_SLOT_ID,
-    flags: CK_FLAGS,
-    _p_application: CK_VOID_PTR,
-    _notify: CK_NOTIFY,
-    ph_session: CK_SESSION_HANDLE_PTR,
-) -> CK_RV {
-    with_module_mut(|state| {
-        if ph_session.is_null() {
-            return CKR_ARGUMENTS_BAD;
-        }
+use super::utils::{Abi, CkError, ModuleAccess};
+use crate::core::auth::UserRole;
+use crate::core::session::{Session, SessionMode};
 
-        if flags & CKF_SERIAL_SESSION == 0 {
-            return CKR_SESSION_PARALLEL_NOT_SUPPORTED;
-        }
+pub(super) struct SessionApi;
 
-        let slot = match state.find_slot(slot_id as u64) {
-            Some(slot) => slot,
-            None => return CKR_SLOT_ID_INVALID,
+impl SessionApi {
+    #[unsafe(no_mangle)]
+    pub(super) unsafe extern "C" fn C_OpenSession(
+        slot_id: CK_SLOT_ID,
+        flags: CK_FLAGS,
+        _p_application: CK_VOID_PTR,
+        _notify: CK_NOTIFY,
+        ph_session: CK_SESSION_HANDLE_PTR,
+    ) -> CK_RV {
+        Abi::status(ModuleAccess::write(|state| {
+            Abi::require(!ph_session.is_null(), CKR_ARGUMENTS_BAD)?;
+            Abi::require(
+                flags & CKF_SERIAL_SESSION != 0,
+                CKR_SESSION_PARALLEL_NOT_SUPPORTED,
+            )?;
+
+            let mode = if flags & CKF_RW_SESSION != 0 {
+                SessionMode::ReadWrite
+            } else {
+                SessionMode::ReadOnly
+            };
+            let handle = state
+                .session_lifecycle()
+                .open(slot_id as u64, mode)
+                .map_err(CkError::rv)?;
+
+            unsafe { ph_session.write(handle) };
+
+            Ok(())
+        }))
+    }
+
+    #[unsafe(no_mangle)]
+    pub(super) unsafe extern "C" fn C_CloseSession(h_session: CK_SESSION_HANDLE) -> CK_RV {
+        Abi::status(ModuleAccess::write(|state| {
+            state
+                .session_lifecycle()
+                .close(h_session as u64)
+                .map_err(CkError::rv)
+        }))
+    }
+
+    #[unsafe(no_mangle)]
+    pub(super) unsafe extern "C" fn C_CloseAllSessions(slot_id: CK_SLOT_ID) -> CK_RV {
+        Abi::status(ModuleAccess::write(|state| {
+            state.slots.token(slot_id as u64).map_err(CkError::rv)?;
+            state.session_lifecycle().close_all(slot_id as u64);
+            Ok(())
+        }))
+    }
+
+    #[unsafe(no_mangle)]
+    pub(super) unsafe extern "C" fn C_GetSessionInfo(
+        h_session: CK_SESSION_HANDLE,
+        p_session_info: CK_SESSION_INFO_PTR,
+    ) -> CK_RV {
+        Abi::status(ModuleAccess::read(|state| {
+            Abi::require(!p_session_info.is_null(), CKR_ARGUMENTS_BAD)?;
+            let session = state.sessions.get(h_session as u64).map_err(CkError::rv)?;
+            let role = state.role(session.slot_id());
+            unsafe { p_session_info.write(Self::info(session, role)) };
+            Ok(())
+        }))
+    }
+
+    fn info(session: &Session, role: Option<UserRole>) -> CK_SESSION_INFO {
+        let flags = match session.mode() {
+            SessionMode::ReadOnly => CKF_SERIAL_SESSION,
+            SessionMode::ReadWrite => CKF_SERIAL_SESSION | CKF_RW_SESSION,
         };
 
-        if slot.token.is_none() {
-            return CKR_TOKEN_NOT_PRESENT;
-        }
-
-        let mode = if flags & CKF_RW_SESSION != 0 {
-            SessionMode::ReadWrite
-        } else {
-            SessionMode::ReadOnly
-        };
-
-        let handle = match state.sessions_mut().open(slot_id as u64, mode) {
-            Ok(handle) => handle,
-            Err(err) => return session_error_to_rv(err)
-        };
-
-        unsafe {
-            ph_session.write(handle);
-        }
-
-        CKR_OK
-    })
-}
-
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_CloseSession(
-    h_session: CK_SESSION_HANDLE,
-) -> CK_RV {
-    with_module_mut(|state| {
-        match state.close_session(h_session as u64) {
-            Ok(_) => CKR_OK,
-            Err(err) => session_error_to_rv(err),
-        }
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_CloseAllSessions(
-    slot_id: CK_SLOT_ID,
-) -> CK_RV {
-    with_module_mut(|state| {
-        let slot = match state.find_slot(slot_id as u64) {
-            Some(slot) => slot,
-            None => return CKR_SLOT_ID_INVALID,
-        };
-
-        if slot.token.is_none() {
-            return CKR_TOKEN_NOT_PRESENT;
-        }
-
-        state.close_all_sessions(slot_id as u64);
-
-        CKR_OK
-    })
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn C_GetSessionInfo(
-    h_session: CK_SESSION_HANDLE,
-    p_session_info: CK_SESSION_INFO_PTR,
-) -> CK_RV {
-    with_module(|state| {
-        if p_session_info.is_null() {
-            return CKR_ARGUMENTS_BAD;
-        }
-
-        let session = match state.sessions().get(h_session as u64) {
-            Ok(session) => session,
-            Err(err) => return session_error_to_rv(err)
-        };
-
-        let (session_state, session_flags) = match session.mode() {
-            SessionMode::ReadOnly => (
-                CKS_RO_PUBLIC_SESSION,
-                CKF_SERIAL_SESSION,
-            ),
-            SessionMode::ReadWrite => (
-                CKS_RW_PUBLIC_SESSION,
-                CKF_SERIAL_SESSION | CKF_RW_SESSION,
-            ),
-        };
-
-        let session_info = CK_SESSION_INFO {
+        CK_SESSION_INFO {
             slotID: session.slot_id() as CK_SLOT_ID,
-            state: session_state,
-            flags: session_flags,
-            ulDeviceError: 0
-        };
-
-        unsafe {
-            p_session_info.write(session_info);
+            state: Self::state(session.mode(), role),
+            flags,
+            ulDeviceError: 0,
         }
+    }
 
-        CKR_OK
-    })
+    fn state(mode: SessionMode, role: Option<UserRole>) -> CK_STATE {
+        match (mode, role) {
+            (_, Some(UserRole::SecurityOfficer)) => CKS_RW_SO_FUNCTIONS,
+            (SessionMode::ReadOnly, Some(UserRole::User)) => CKS_RO_USER_FUNCTIONS,
+            (SessionMode::ReadWrite, Some(UserRole::User)) => CKS_RW_USER_FUNCTIONS,
+            (SessionMode::ReadOnly, None) => CKS_RO_PUBLIC_SESSION,
+            (SessionMode::ReadWrite, None) => CKS_RW_PUBLIC_SESSION,
+        }
+    }
 }
-
-
-
-
-
-
-
-
-
