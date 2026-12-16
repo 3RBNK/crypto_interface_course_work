@@ -1,5 +1,5 @@
 mod core;
-mod crypto;
+pub mod crypto;
 mod errors;
 mod ffi;
 mod storage;

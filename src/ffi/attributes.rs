@@ -4,7 +4,7 @@ use std::{ptr, slice};
 
 use super::utils::{Abi, CkError, CkResult};
 use crate::core::attribute::{AttributeKind, AttributeType, AttributeValue};
-use crate::core::object::{Object, ObjectClass, ObjectError};
+use crate::core::object::{HybridKey, Object, ObjectClass, ObjectError};
 
 static ATTRIBUTE_TYPES: &[(CK_ATTRIBUTE_TYPE, AttributeType)] = &[
     (CKA_CLASS, AttributeType::Class),
@@ -104,6 +104,12 @@ impl AttributeTemplate {
 
     unsafe fn write_one(object: &Object, attribute: &mut CK_ATTRIBUTE) -> CkResult {
         let kind = AttributeCodec::attribute_type(attribute.type_)?;
+        if kind == AttributeType::Value
+            && matches!(object.hybrid_key(), Some(HybridKey::Private(_)))
+        {
+            return Err(CKR_ATTRIBUTE_SENSITIVE);
+        }
+
         let value = object
             .get_attribute(kind)
             .ok_or(CKR_ATTRIBUTE_TYPE_INVALID)?;

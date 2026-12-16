@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use super::attributes::AttributeTemplate;
 use super::utils::{Abi, CkError, CkResult, ModuleAccess};
 use crate::core::attribute::{AttributeType, AttributeValue};
+use crate::core::mechanism::Mechanism;
 use crate::core::module::ModuleState;
-use crate::core::object::{Object, ObjectClass, ObjectManager, ObjectStorage};
+use crate::core::object::{HybridKey, Object, ObjectClass, ObjectManager, ObjectStorage};
 use crate::core::session::Session;
+use crate::crypto::{CryptoError, HybridPublicKey};
 
 pub(super) struct ObjectApi;
 
@@ -19,7 +21,10 @@ impl ObjectApi {
         ph_object: CK_OBJECT_HANDLE_PTR,
     ) -> CK_RV {
         let result = ModuleAccess::update(|state| {
-            Abi::require(!ph_object.is_null(), CKR_ARGUMENTS_BAD)?;
+            Abi::require(
+                !ph_object.is_null() && ph_object.is_aligned(),
+                CKR_ARGUMENTS_BAD,
+            )?;
             let session = state.sessions.get(h_session as u64).map_err(CkError::rv)?;
             let access = ObjectAccess::new(state, session);
 
@@ -146,7 +151,10 @@ impl ObjectAccess {
             Some(_) => return Err(CKR_ATTRIBUTE_VALUE_INVALID),
             None => return Err(CKR_TEMPLATE_INCOMPLETE),
         };
-        Abi::require(class == ObjectClass::Data, CKR_TEMPLATE_INCONSISTENT)?;
+        Abi::require(
+            matches!(class, ObjectClass::Data | ObjectClass::PublicKey),
+            CKR_TEMPLATE_INCONSISTENT,
+        )?;
 
         let storage = match attributes.remove(&AttributeType::Token) {
             Some(AttributeValue::Bool(true)) => ObjectStorage::Token,
@@ -159,7 +167,54 @@ impl ObjectAccess {
         )?;
         self.check_privacy(&attributes)?;
 
+        if class == ObjectClass::PublicKey {
+            return self.import_public_key(storage, attributes);
+        }
+
         Object::new(self.slot_id, class, storage, attributes).map_err(CkError::rv)
+    }
+
+    fn import_public_key(
+        &self,
+        storage: ObjectStorage,
+        mut attributes: HashMap<AttributeType, AttributeValue>,
+    ) -> CkResult<Object> {
+        use AttributeType as Kind;
+        use AttributeValue as Value;
+
+        let key_type = attributes
+            .get(&Kind::KeyType)
+            .ok_or(CKR_TEMPLATE_INCOMPLETE)?;
+        Abi::require(
+            *key_type == Value::Ulong(Mechanism::HYBRID_KEY_TYPE),
+            CKR_TEMPLATE_INCONSISTENT,
+        )?;
+        Abi::require(
+            !attributes.contains_key(&Kind::Local)
+                && !attributes.contains_key(&Kind::KeyGenMechanism),
+            CKR_ATTRIBUTE_READ_ONLY,
+        )?;
+        let Some(Value::Bytes(encoded)) = attributes.remove(&Kind::Value) else {
+            return Err(CKR_TEMPLATE_INCOMPLETE);
+        };
+
+        attributes.insert(Kind::Local, Value::Bool(false));
+        attributes.insert(
+            Kind::KeyGenMechanism,
+            Value::Ulong(CK_UNAVAILABLE_INFORMATION as u64),
+        );
+        attributes.entry(Kind::Encrypt).or_insert(Value::Bool(true));
+
+        let object = Object::new(self.slot_id, ObjectClass::PublicKey, storage, attributes)
+            .map_err(CkError::rv)?;
+        let key = HybridPublicKey::from_der(&encoded).map_err(|error| match error {
+            CryptoError::InvalidKey => CKR_ATTRIBUTE_VALUE_INVALID,
+            _ => CKR_DEVICE_ERROR,
+        })?;
+
+        object
+            .with_hybrid_key(HybridKey::Public(key))
+            .map_err(CkError::rv)
     }
 
     fn check_privacy(&self, attributes: &HashMap<AttributeType, AttributeValue>) -> CkResult {

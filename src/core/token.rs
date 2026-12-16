@@ -1,7 +1,6 @@
 use crate::core::auth::{AuthError, TokenAuth};
 use crate::core::mechanism::Mechanism;
 
-static MECHANISMS: [Mechanism; 0] = [];
 use crate::storage::repository::{StorageError, StoredObject, StoredToken};
 
 pub(crate) struct Token {
@@ -21,7 +20,7 @@ impl Default for Token {
             manufacturer: "Kirill Davydenko",
             model: "Hybrid software",
             serial_number: "0000000000000001",
-            mechanisms: &MECHANISMS,
+            mechanisms: &Mechanism::HYBRID,
             auth: TokenAuth::default(),
         }
     }

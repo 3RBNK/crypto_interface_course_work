@@ -1,4 +1,5 @@
 use crate::core::attribute::{AttributeType, AttributeValue};
+use crate::crypto::{HybridKeyPair, HybridPublicKey};
 use crate::storage::repository::StoredObject;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -9,6 +10,26 @@ pub(crate) struct ObjectManager {
 }
 
 impl ObjectManager {
+    pub(crate) fn create_pair(
+        &mut self,
+        public: Object,
+        private: Object,
+        max_handle: u64,
+    ) -> Result<(u64, u64), ObjectError> {
+        let public_handle = self.next_handle;
+        let private_handle = public_handle
+            .checked_add(1)
+            .filter(|handle| *handle <= max_handle)
+            .ok_or(ObjectError::HandleExhausted)?;
+        self.next_handle = private_handle
+            .checked_add(1)
+            .ok_or(ObjectError::HandleExhausted)?;
+
+        self.objects.insert(public_handle, public);
+        self.objects.insert(private_handle, private);
+        Ok((public_handle, private_handle))
+    }
+
     pub(crate) fn create(&mut self, object: Object) -> Result<u64, ObjectError> {
         let handle = self.next_handle;
 
@@ -78,6 +99,7 @@ impl TokenObjects {
             .map(|(_, object)| StoredObject {
                 class: object.class,
                 attributes: object.attributes.clone(),
+                hybrid_key: object.hybrid_key.clone(),
             })
             .collect()
     }
@@ -98,7 +120,6 @@ impl TokenObjects {
             .checked_add(count as u64)
             .ok_or(ObjectError::HandleExhausted)?;
 
-        // Old handles must stay invalid when private token objects become visible again.
         let objects: Vec<Object> = manager
             .objects
             .extract_if(|_, object| is_private_token_object(object))
@@ -118,12 +139,17 @@ impl TokenObjects {
         slot_id: u64,
         object: StoredObject,
     ) -> Result<(), ObjectError> {
-        manager.create(Object::new(
+        let restored = Object::new(
             slot_id,
             object.class,
             ObjectStorage::Token,
             object.attributes,
-        )?)?;
+        )?;
+        let restored = match object.hybrid_key {
+            Some(key) => restored.with_hybrid_key(key)?,
+            None => restored,
+        };
+        manager.create(restored)?;
 
         Ok(())
     }
@@ -162,6 +188,13 @@ pub(crate) struct Object {
     class: ObjectClass,
     storage: ObjectStorage,
     attributes: HashMap<AttributeType, AttributeValue>,
+    hybrid_key: Option<HybridKey>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub(crate) enum HybridKey {
+    Public(HybridPublicKey),
+    Private(HybridKeyPair),
 }
 
 impl Object {
@@ -171,7 +204,10 @@ impl Object {
         storage: ObjectStorage,
         mut attributes: HashMap<AttributeType, AttributeValue>,
     ) -> Result<Self, ObjectError> {
-        if class == ObjectClass::Data {
+        if matches!(
+            class,
+            ObjectClass::Data | ObjectClass::PublicKey | ObjectClass::PrivateKey
+        ) {
             Self::apply_defaults(&mut attributes);
         }
 
@@ -182,7 +218,25 @@ impl Object {
             class,
             storage,
             attributes,
+            hybrid_key: None,
         })
+    }
+
+    pub(crate) fn with_hybrid_key(mut self, key: HybridKey) -> Result<Self, ObjectError> {
+        let valid = match &key {
+            HybridKey::Public(_) => self.class == ObjectClass::PublicKey,
+            HybridKey::Private(_) => self.class == ObjectClass::PrivateKey && self.is_private(),
+        };
+        if !valid || self.attributes.contains_key(&AttributeType::Value) {
+            return Err(ObjectError::TemplateInconsistent);
+        }
+
+        self.hybrid_key = Some(key);
+        Ok(self)
+    }
+
+    pub(crate) fn hybrid_key(&self) -> Option<&HybridKey> {
+        self.hybrid_key.as_ref()
     }
 
     pub(crate) fn is_token(&self) -> bool {
@@ -211,6 +265,11 @@ impl Object {
         match attribute_type {
             AttributeType::Class => Some(AttributeValue::Class(self.class)),
             AttributeType::Token => Some(AttributeValue::Bool(self.is_token())),
+            AttributeType::Value => match &self.hybrid_key {
+                Some(HybridKey::Public(key)) => key.to_der().ok().map(AttributeValue::Bytes),
+                Some(HybridKey::Private(_)) => None,
+                None => self.attributes.get(&attribute_type).cloned(),
+            },
             _ => self.attributes.get(&attribute_type).cloned(),
         }
     }
@@ -257,6 +316,16 @@ impl Object {
         attribute_type: AttributeType,
         value: &AttributeValue,
     ) -> Result<(), ObjectError> {
+        if attribute_type == AttributeType::Value && self.hybrid_key.is_some() {
+            return Err(ObjectError::AttributeReadOnly);
+        }
+
+        if matches!(self.hybrid_key, Some(HybridKey::Private(_)))
+            && attribute_type == AttributeType::Private
+        {
+            return Err(ObjectError::AttributeReadOnly);
+        }
+
         if self.get_attribute(AttributeType::Modifiable) != Some(AttributeValue::Bool(true)) {
             return Err(ObjectError::AttributeReadOnly);
         }

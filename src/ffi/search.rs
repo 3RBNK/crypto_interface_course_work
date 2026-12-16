@@ -16,7 +16,7 @@ impl SearchApi {
     ) -> CK_RV {
         Abi::status(ModuleAccess::write(|state| {
             let (session, objects, private) = state
-                .search_context(h_session as u64)
+                .operation_context(h_session as u64)
                 .map_err(CkError::rv)?;
             Abi::require(session.object_search.is_none(), CKR_OPERATION_ACTIVE)?;
 
@@ -45,7 +45,7 @@ impl SearchApi {
     ) -> CK_RV {
         Abi::status(ModuleAccess::write(|state| {
             let (session, objects, private) = state
-                .search_context(h_session as u64)
+                .operation_context(h_session as u64)
                 .map_err(CkError::rv)?;
             let handles = Self::results(session, objects, private)?;
             let max_count = Self::capacity(ph_object, ul_max_object_count, pul_object_count)?;
@@ -60,7 +60,7 @@ impl SearchApi {
     pub(super) unsafe extern "C" fn C_FindObjectsFinal(h_session: CK_SESSION_HANDLE) -> CK_RV {
         Abi::status(ModuleAccess::write(|state| {
             let (session, _, _) = state
-                .search_context(h_session as u64)
+                .operation_context(h_session as u64)
                 .map_err(CkError::rv)?;
             Abi::require(
                 session.object_search.take().is_some(),

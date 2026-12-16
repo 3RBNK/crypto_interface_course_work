@@ -46,7 +46,6 @@ impl Module {
         let state = self.state_mut().ok_or(StorageError::Io)?;
         let result = update(state);
 
-        // A failed PIN check can change the stored attempt counter.
         if let Err(error) = self.repository.save(&self.state.snapshot()) {
             self.storage_failed = true;
             return Err(error);
@@ -122,7 +121,7 @@ impl ModuleState {
         Authentication(self)
     }
 
-    pub(crate) fn search_context(
+    pub(crate) fn operation_context(
         &mut self,
         handle: u64,
     ) -> Result<(&mut Session, &ObjectManager, bool), SessionError> {
@@ -148,6 +147,8 @@ impl ModuleState {
     fn logout_slot(&mut self, slot_id: u64) -> Result<(), AuthError> {
         self.slots.token_mut(slot_id)?.auth.logout()?;
         SessionObjects::logout(&mut self.objects, slot_id);
+        self.sessions
+            .clear_private_operations(slot_id, &self.objects);
 
         Ok(())
     }

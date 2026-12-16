@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::core::attribute::{AttributeType, AttributeValue};
 use crate::core::auth::TokenPins;
-use crate::core::object::ObjectClass;
+use crate::core::object::{HybridKey, ObjectClass};
 
 pub(crate) type TokenSnapshot = BTreeMap<u64, StoredToken>;
 
@@ -24,6 +24,8 @@ pub(crate) struct StoredToken {
 pub(crate) struct StoredObject {
     pub(crate) class: ObjectClass,
     pub(crate) attributes: HashMap<AttributeType, AttributeValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) hybrid_key: Option<HybridKey>,
 }
 
 #[derive(Debug)]

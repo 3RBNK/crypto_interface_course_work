@@ -9,9 +9,19 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 argon2 = { version = "0.5", features = ["std", "zeroize"] }
 chacha20poly1305 = "0.10"
+cmac = "0.7"
 cryptoki-sys = "0.5.0"
+ctr = { version = "0.9", features = ["zeroize"] }
+der = { version = "0.7", features = ["alloc", "derive", "oid"] }
+foreign-types = "0.3"
 fs2 = "0.4"
+hkdf = "0.12"
+kuznyechik = { version = "0.8", features = ["zeroize"] }
+openssl = { version = "0.10", default-features = false }
+openssl-sys = { version = "0.9", default-features = false }
+oqs = { version = "0.11", default-features = false, features = ["ml_kem", "std", "vendored"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+streebog = "0.10"
 tempfile = "3"
-zeroize = "1"
+zeroize = { version = "1", features = ["serde"] }

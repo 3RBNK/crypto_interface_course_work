@@ -1,3 +1,4 @@
+use crate::core::object::ObjectManager;
 use std::collections::HashMap;
 
 pub(crate) struct SessionManager {
@@ -43,6 +44,23 @@ impl SessionManager {
             .retain(|_, session| session.slot_id != slot_id);
     }
 
+    pub(super) fn clear_private_operations(&mut self, slot_id: u64, objects: &ObjectManager) {
+        for session in self
+            .sessions
+            .values_mut()
+            .filter(|session| session.slot_id == slot_id)
+        {
+            if session.encryption_key.is_some_and(|handle| {
+                !objects
+                    .get(handle)
+                    .is_ok_and(|object| object.is_visible(slot_id, false))
+            }) {
+                session.encryption_key = None;
+            }
+            session.decryption_key = None;
+        }
+    }
+
     pub(crate) fn counts(&self, slot_id: u64) -> SessionCounts {
         let mut counts = SessionCounts {
             total: 0,
@@ -78,6 +96,8 @@ pub(crate) struct Session {
     slot_id: u64,
     mode: SessionMode,
     pub(crate) object_search: Option<std::vec::IntoIter<u64>>,
+    pub(crate) encryption_key: Option<u64>,
+    pub(crate) decryption_key: Option<u64>,
 }
 
 impl Session {
@@ -86,6 +106,8 @@ impl Session {
             slot_id,
             mode,
             object_search: None,
+            encryption_key: None,
+            decryption_key: None,
         }
     }
 
