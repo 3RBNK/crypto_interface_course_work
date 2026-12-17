@@ -409,6 +409,7 @@ dependencies = [
  "fs2",
  "hkdf",
  "kuznyechik",
+ "libloading",
  "openssl",
  "openssl-sys",
  "oqs",

@@ -1,5 +1,6 @@
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
+use std::sync::Mutex;
 
 use cmac::{Cmac, Mac};
 use ctr::cipher::{KeyIvInit, StreamCipher};
@@ -61,6 +62,11 @@ impl GostEngine {
     const STREEBOG_256_OID: &'static str = "1.2.643.7.1.1.2.2";
 
     pub(super) fn open() -> Result<Self, CryptoError> {
+        static ENGINE_LOAD: Mutex<()> = Mutex::new(());
+        let _load_guard = ENGINE_LOAD
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
         openssl::init();
         unsafe {
             let engine = NonNull::new(ENGINE_by_id(c"gost".as_ptr()))

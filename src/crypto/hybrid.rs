@@ -335,3 +335,54 @@ struct KdfContext<'a> {
     recipient_vko_key: OctetStringRef<'a>,
     recipient_kem_key: OctetStringRef<'a>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug, Clone, Copy)]
+    enum Field {
+        Salt,
+        Encapsulation,
+        Ciphertext,
+        Tag,
+    }
+
+    #[test]
+    fn modified_container_fields_fail_authentication() -> Result<(), CryptoError> {
+        let cipher = HybridCipher::new(HybridParameters {
+            curve: VkoCurve::Tc26_256A,
+            kem: MlKem::MlKem768,
+            kdf: HybridKdf::HkdfStreebog256,
+        })?;
+        let key = cipher.generate_keypair()?;
+        let valid = cipher.encrypt(key.public_key(), b"ciphertext with authenticated fields")?;
+
+        for field in [
+            Field::Salt,
+            Field::Encapsulation,
+            Field::Ciphertext,
+            Field::Tag,
+        ] {
+            let mut container = Container::from_der(&valid)?;
+            let target = match field {
+                Field::Salt => &mut container.header.salt,
+                Field::Encapsulation => &mut container.header.encapsulation,
+                Field::Ciphertext => &mut container.ciphertext,
+                Field::Tag => &mut container.tag,
+            };
+            let mut modified = target.as_bytes().to_vec();
+            modified[0] ^= 1;
+            *target = OctetStringRef::new(&modified)?;
+            let encoded = container.to_der()?;
+
+            let result = cipher.decrypt(&key, &encoded);
+
+            assert!(
+                matches!(result, Err(CryptoError::Authentication)),
+                "{field:?}: {result:?}"
+            );
+        }
+        Ok(())
+    }
+}

@@ -98,3 +98,24 @@ impl MlKem {
         Ok(Kem::new(algorithm)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ml_kem_768_keygen_matches_nist_acvp() -> Result<(), CryptoError> {
+        let vector = include_bytes!("../../tests/fixtures/ml-kem-768-acvp-tc26.bin");
+        let (seed, expected) = vector.split_at(64);
+        let (expected_public, expected_private) = expected.split_at(1184);
+        let kem = MlKem::MlKem768.implementation()?;
+        let seed = kem.keypair_seed_from_bytes(seed).expect("ACVP seed length");
+
+        let (public, private) = kem.keypair_derand(seed)?;
+        let private = Zeroizing::new(private.into_vec());
+
+        assert_eq!(public.as_ref(), expected_public);
+        assert!(private.as_slice() == expected_private);
+        Ok(())
+    }
+}

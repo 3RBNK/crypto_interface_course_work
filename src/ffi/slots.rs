@@ -134,7 +134,8 @@ impl SlotApi {
 
     fn token_flags(auth: &TokenAuth) -> CK_FLAGS {
         let pins = auth.as_ref();
-        CKF_LOGIN_REQUIRED
+        CKF_RNG
+            | CKF_LOGIN_REQUIRED
             | Self::pin_flags(
                 pins.failed_attempts(UserRole::SecurityOfficer),
                 CKF_TOKEN_INITIALIZED,

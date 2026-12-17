@@ -2,6 +2,7 @@ use super::auth::AuthApi;
 use super::encryption::EncryptionApi;
 use super::general::GeneralApi;
 use super::objects::ObjectApi;
+use super::random::RandomApi;
 use super::search::SearchApi;
 use super::sessions::SessionApi;
 use super::slots::SlotApi;
@@ -78,7 +79,7 @@ static FUNCTION_LIST: LazyLock<CK_FUNCTION_LIST> = LazyLock::new(|| CK_FUNCTION_
     C_UnwrapKey: Some(UnsupportedApi::C_UnwrapKey),
     C_DeriveKey: Some(UnsupportedApi::C_DeriveKey),
     C_SeedRandom: Some(UnsupportedApi::C_SeedRandom),
-    C_GenerateRandom: Some(UnsupportedApi::C_GenerateRandom),
+    C_GenerateRandom: Some(RandomApi::C_GenerateRandom),
     C_GetFunctionStatus: Some(UnsupportedApi::C_GetFunctionStatus),
     C_CancelFunction: Some(UnsupportedApi::C_CancelFunction),
     C_WaitForSlotEvent: Some(UnsupportedApi::C_WaitForSlotEvent),

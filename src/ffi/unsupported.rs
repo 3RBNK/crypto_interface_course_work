@@ -90,7 +90,6 @@ impl UnsupportedApi {
             CK_OBJECT_HANDLE_PTR,
         ),
         C_SeedRandom(CK_SESSION_HANDLE, CK_BYTE_PTR, CK_ULONG),
-        C_GenerateRandom(CK_SESSION_HANDLE, CK_BYTE_PTR, CK_ULONG),
         C_WaitForSlotEvent(CK_FLAGS, CK_SLOT_ID_PTR, CK_VOID_PTR),
     }
 
